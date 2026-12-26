@@ -13,6 +13,24 @@ define('TBML_PHONE_PEPPER',str_repeat('test-secret-not-production-',2));
 $GLOBALS['home']='https://staging.trustbaazaar.in';
 $GLOBALS['mock_response']=array('code'=>200,'body'=>'{"messages":[{"id":"mock-id"}]}');
 $GLOBALS['calls']=0;
+$GLOBALS['pause']='no';
+$GLOBALS['uid']=42;
+class WP_User {public $roles=array('customer');}
+class WC_Order {
+ private $owner;private $type;
+ public function __construct($owner,$type='shop_order'){$this->owner=$owner;$this->type=$type;}
+ public function get_customer_id(){return $this->owner;}
+ public function get_type(){return $this->type;}
+}
+function get_current_user_id(){return $GLOBALS['uid'];}
+function wp_get_current_user(){return new WP_User();}
+function user_can($u,$cap){return false;}
+function get_option($key,$default='no'){return $GLOBALS['pause'];}
+function update_option($key,$value,$autoload){$GLOBALS['pause']=$value;return true;}
+function wc_get_orders($query){
+ check($query['customer_id']===42&&$query['limit']===5,'own-account order query');
+ return array(new WC_Order(42),new WC_Order(87),new WC_Order(0),new WC_Order(42,'shop_order_refund'));
+}
 function register_activation_hook(...$args){}
 function register_deactivation_hook(...$args){}
 function add_action(...$args){}
@@ -51,8 +69,17 @@ check(!tbml_send_otp('919000000009','bad')&&$GLOBALS['calls']===0,'invalid OTP n
 check(tbml_send_otp('919000000009','123456')&&$GLOBALS['calls']===1,'mock provider successful response');
 $GLOBALS['mock_response']=array('code'=>400,'body'=>'{"error":{"message":"mock error"}}');
 check(!tbml_send_otp('919000000009','123456'),'mock provider failure fails closed');
+check(tbml_delivery_paused(),'provider failure pauses sending');
+$calls=$GLOBALS['calls'];
+check(!tbml_send_otp('919000000009','123456')&&$GLOBALS['calls']===$calls,'paused sender never contacts provider');
+$GLOBALS['pause']='no'; // explicit test reset only, not runtime auto-retry
 $GLOBALS['mock_response']=array('code'=>200,'body'=>'{}');
 check(!tbml_send_otp('919000000009','123456'),'missing provider message id fails closed');
 $h=tbml_otp_hash('challenge-a','123456');
 check(strlen($h)===64&&!str_contains($h,'123456')&&!hash_equals($h,tbml_otp_hash('challenge-b','123456')),'keyed challenge-specific hash');
+check(tbml_delivery_paused(),'unexpected provider response pauses delivery');
+$owned=tbml_recent_orders();
+check(count($owned)===1&&$owned[0]->get_customer_id()===42,'other-account, guest and refund rows rejected');
+$GLOBALS['uid']=0;
+check(tbml_recent_orders()===array(),'guest receives no account orders');
 echo "ALL MOCK TESTS PASSED\n";
