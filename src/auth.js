@@ -67,12 +67,11 @@ export function safeCompare(a, b) {
 }
 
 export function isAdminPasswordConfigured() {
-  return ADMIN_PASSWORD.length > 0;
+  return ADMIN_PASSWORD.length >= 16;
 }
 
 export function isProductionMissingPassword() {
-  // Admin login is now strictly opt-in: empty ADMIN_PASSWORD opens the dashboard directly.
-  return false;
+  return !isAdminPasswordConfigured();
 }
 
 export function verifyAdminPassword(candidate) {
@@ -144,7 +143,7 @@ export function parseCookies(cookieHeader) {
     const key = part.slice(0, eq).trim();
     const value = part.slice(eq + 1).trim();
     if (key) {
-      cookies[key] = decodeURIComponent(value);
+      try { cookies[key] = decodeURIComponent(value); } catch { /* malformed cookie ignored */ }
     }
   }
   return cookies;
@@ -179,9 +178,9 @@ export function clearSessionCookie(res) {
 export function getAuthStatusForRequest(req) {
   if (!isAdminPasswordConfigured()) {
     return {
-      required: false,
-      authenticated: true,
-      productionMissingPassword: false,
+      required: true,
+      authenticated: false,
+      productionMissingPassword: true,
     };
   }
   const token = extractAdminToken(req);
@@ -194,9 +193,8 @@ export function getAuthStatusForRequest(req) {
 }
 
 export function requireAdminAuth(req, res, next) {
-  // When ADMIN_PASSWORD is not set, allow direct dashboard access for easy setup
   if (!isAdminPasswordConfigured()) {
-    return next();
+    return res.status(503).json({ok:false,authRequired:true,productionMissingPassword:true,error:"Admin configuration required."});
   }
 
   const token = extractAdminToken(req);
@@ -255,9 +253,9 @@ export function corsMiddleware(req, res, next) {
   const origin = (req.get('origin') || '').replace(/\/+$/, '');
   if (!origin) return next();
 
-  const requestHostOrigin = `${req.protocol}://${req.get('host')}`;
+  const requestHostOrigin = process.env.PUBLIC_BASE_URL || `${req.protocol}://${req.get('host')}`;
   const isSameOrigin = origin === requestHostOrigin;
-  const isExplicitlyAllowed = ALLOWED_ORIGINS.includes(origin);
+  const isExplicitlyAllowed = false; // Website integration is server-to-server. Never allow public browser API keys.
 
   if (isSameOrigin || isExplicitlyAllowed) {
     res.setHeader('Access-Control-Allow-Origin', origin);
@@ -328,6 +326,8 @@ export function securityHeadersMiddleware(_req, res, next) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'same-origin');
+  res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   next();
 }
+

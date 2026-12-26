@@ -1,13 +1,32 @@
+# Production deployment intentionally not enabled automatically.
+# Configure an approved official WhatsApp authentication template, strong secrets,
+# HTTPS and durable storage in the selected hosting account before deployment.
 services:
   - type: web
-    name: openwa-otp
+    name: trustbaazaar-otp
     runtime: node
     plan: free
-    buildCommand: pnpm install && pnpm build
+    buildCommand: pnpm install --frozen-lockfile && pnpm build
     startCommand: pnpm start
     healthCheckPath: /health
     envVars:
+      - key: NODE_ENV
+        value: production
       - key: WHATSAPP_PROVIDER
-        value: baileys
+        value: meta
+      - key: DEV_MODE
+        value: 'false'
       - key: ADMIN_PASSWORD
         generateValue: true
+      - key: JWT_SECRET
+        generateValue: true
+      - key: PUBLIC_BASE_URL
+        sync: false
+      - key: WHATSAPP_API_VERSION
+        sync: false
+      - key: WHATSAPP_PHONE_NUMBER_ID
+        sync: false
+      - key: WHATSAPP_ACCESS_TOKEN
+        sync: false
+      - key: WHATSAPP_TEMPLATE_NAME
+        sync: false

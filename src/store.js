@@ -28,7 +28,7 @@ export function getDefaultSettings() {
   return {
     ipAllowlistEnabled: false,
     ipAllowlist: [],
-    spintaxEnabled: process.env.BAILEYS_SPINTAX !== 'false',
+    spintaxEnabled: false,
     recipientCooldownSeconds: Math.max(10, Number(process.env.RECIPIENT_COOLDOWN_SECONDS || 60)),
     minDelayMs: Math.max(500, Number(process.env.BAILEYS_MIN_DELAY_MS || 2500)),
     maxDelayMs: Math.max(1000, Number(process.env.BAILEYS_MAX_DELAY_MS || 7500)),
@@ -288,11 +288,11 @@ export function updateSettings(input = {}) {
       .slice(0, 50);
   }
   if (typeof input.spintaxEnabled === 'boolean') {
-    next.spintaxEnabled = input.spintaxEnabled;
+    next.spintaxEnabled = false;
   }
   if (input.recipientCooldownSeconds !== undefined) {
     const val = Number(input.recipientCooldownSeconds);
-    if (Number.isFinite(val)) next.recipientCooldownSeconds = Math.min(Math.max(Math.round(val), 0), 600);
+    if (Number.isFinite(val)) next.recipientCooldownSeconds = Math.min(Math.max(Math.round(val), 60), 600);
   }
   if (input.minDelayMs !== undefined) {
     const val = Number(input.minDelayMs);
@@ -537,10 +537,10 @@ export function findAppByApiKey(apiKey) {
 }
 
 function normalizeAppConfig(input = {}, fallback = {}) {
-  const otpLength = Number(input.otpLength ?? fallback.otpLength ?? 6) === 4 ? 4 : 6;
+  const otpLength = 6;
   const rawTtl = Number(input.otpTtlSeconds ?? fallback.otpTtlSeconds ?? 300);
   const otpTtlSeconds = Number.isFinite(rawTtl)
-    ? Math.min(Math.max(Math.round(rawTtl), 60), 1800)
+    ? Math.min(Math.max(Math.round(rawTtl), 60), 300)
     : 300;
   const allowedStyles = ['spaced_grouped', 'spaced', 'compact'];
   const otpStyle = allowedStyles.includes(input.otpStyle)
@@ -797,3 +797,4 @@ export function getSummaryStats() {
     authDenied,
   };
 }
+
