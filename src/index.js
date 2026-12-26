@@ -72,11 +72,12 @@ const PORT = Number(process.env.PORT || 3000);
 const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
 
 if (isProductionMissingPassword()) {
-  console.warn('[SECURITY WARNING] NODE_ENV=production but ADMIN_PASSWORD is not set.');
+  throw new Error('ADMIN_PASSWORD must be at least 16 characters.');
 }
 
+if (process.env.NODE_ENV === 'production' && (process.env.WHATSAPP_PROVIDER !== 'meta' || process.env.DEV_MODE === 'true' || !process.env.PUBLIC_BASE_URL?.startsWith('https://') || (process.env.JWT_SECRET || '').length < 32 || !process.env.WHATSAPP_PHONE_NUMBER_ID || !process.env.WHATSAPP_ACCESS_TOKEN || !process.env.WHATSAPP_TEMPLATE_NAME)) { throw new Error('Production requires official provider, real template, HTTPS base URL, and strong secrets.'); }
 const app = express();
-app.set('trust proxy', 1);
+app.set('trust proxy', process.env.TRUST_PROXY_HOPS === '1' ? 1 : false);
 app.disable('x-powered-by');
 app.use(securityHeadersMiddleware);
 app.use(corsMiddleware);
@@ -163,7 +164,7 @@ async function handleSendOtpForApp(targetApp, rawPhone, res, { isAdminTest = fal
   }
 
   const settings = getSettings();
-  const cooldown = checkRecipientCooldown(phone, settings.recipientCooldownSeconds);
+  const cooldown = checkRecipientCooldown(phone, Math.max(60, settings.recipientCooldownSeconds || 60));
   if (cooldown.limited) {
     return res.status(429).json({
       ok: false,
@@ -172,21 +173,22 @@ async function handleSendOtpForApp(targetApp, rawPhone, res, { isAdminTest = fal
     });
   }
 
-  const otp = generateOtp(targetApp.otpLength);
+  // Reserve before network I/O to stop concurrent sends bypassing cooldown.
+  startRecipientCooldown(phone, Math.max(60, settings.recipientCooldownSeconds || 60));
+  const otp = generateOtp(6);
   const text = renderOtpMessage({
     template: targetApp.messageTemplate,
     appName: targetApp.name,
     otp,
-    ttlSeconds: targetApp.otpTtlSeconds,
+    ttlSeconds: Math.min(300, targetApp.otpTtlSeconds),
     otpStyle: targetApp.otpStyle,
     boldOtp: targetApp.boldOtp,
-    spintaxEnabled: settings.spintaxEnabled,
+    spintaxEnabled: false,
   });
 
   try {
     const result = await sendWhatsAppMessage({ to: phone, text, otp });
-    saveOtp(targetApp.id, phone, otp, targetApp.otpTtlSeconds);
-    startRecipientCooldown(phone, settings.recipientCooldownSeconds);
+    saveOtp(targetApp.id, phone, otp, Math.min(300, targetApp.otpTtlSeconds));
     recordAppStat(targetApp.id, 'sent');
     addLog({
       appId: targetApp.id,
@@ -202,8 +204,8 @@ async function handleSendOtpForApp(targetApp, rawPhone, res, { isAdminTest = fal
     return res.json({
       ok: true,
       app: targetApp.slug,
-      message: `OTP sent to +${phone} on WhatsApp.`,
-      expiresIn: targetApp.otpTtlSeconds,
+      message: 'Verification request accepted.',
+      expiresIn: Math.min(300, targetApp.otpTtlSeconds),
       messageId: result.id,
       ...(isAdminTest && result.senderLabel ? { sender: result.senderLabel } : {}),
     });
@@ -216,11 +218,11 @@ async function handleSendOtpForApp(targetApp, rawPhone, res, { isAdminTest = fal
       event: 'send_failed',
       status: 'err',
       phone,
-      detail: err?.message || 'Send error',
+      detail: 'Provider send failed',
     });
     return res.status(status).json({
       ok: false,
-      error: err?.message || 'Failed to send WhatsApp OTP.',
+      error: 'Verification delivery is temporarily unavailable.',
     });
   }
 }
@@ -229,7 +231,7 @@ function handleVerifyOtpForApp(targetApp, rawPhone, rawOtp, res) {
   const phone = normalizePhone(rawPhone);
   const otp = String(rawOtp ?? '').replace(/\s+/g, '');
 
-  if (!phone || !otp) {
+  if (!/^\d{10,15}$/.test(phone) || !/^\d{6}$/.test(otp)) {
     return res.status(400).json({ ok: false, error: 'Phone number and OTP are required.' });
   }
 
@@ -632,3 +634,4 @@ app.listen(PORT, () => {
   console.log(`OpenWA-OTP running on port ${PORT} (env: ${process.env.NODE_ENV || 'development'})`);
   initWhatsApp().catch((err) => console.error('WhatsApp startup failed:', err));
 });
+

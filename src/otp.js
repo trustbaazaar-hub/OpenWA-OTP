@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import { DEFAULT_TEMPLATE } from './store.js';
 
-const DEFAULT_MAX_ATTEMPTS = Number(process.env.OTP_MAX_ATTEMPTS || 5);
+const DEFAULT_MAX_ATTEMPTS = 5;
+const OTP_SECRET = crypto.randomBytes(32);
 
 // In-memory store keyed by `${appId}:${phone}` -> { hash, expiresAt, attempts }
 const otpStore = new Map();
@@ -39,7 +40,7 @@ export function normalizePhone(raw) {
 }
 
 export function generateOtp(length = 6) {
-  const len = Number(length) === 4 ? 4 : 6;
+  const len = 6;
   const max = 10 ** len;
   const min = 10 ** (len - 1);
   return String(crypto.randomInt(min, max));
@@ -128,7 +129,7 @@ export function startRecipientCooldown(phone, cooldownSeconds = 60) {
 }
 
 function hashOtp(appId, phone, otp) {
-  return crypto.createHash('sha256').update(`${appId}:${phone}:${otp}`).digest('hex');
+  return crypto.createHmac('sha256', OTP_SECRET).update(`${appId}:${phone}:${otp}`).digest('hex');
 }
 
 function verifyHash(a, b) {
@@ -140,7 +141,7 @@ function verifyHash(a, b) {
 
 export function saveOtp(appId, phone, otp, ttlSeconds = 300) {
   const key = `${appId}:${phone}`;
-  const expiresAt = Date.now() + ttlSeconds * 1000;
+  const expiresAt = Date.now() + Math.min(300, Math.max(1, ttlSeconds)) * 1000;
   otpStore.set(key, {
     hash: hashOtp(appId, phone, otp),
     expiresAt,
@@ -159,7 +160,7 @@ export function verifyOtp(appId, phone, otp, maxAttempts = DEFAULT_MAX_ATTEMPTS)
     otpStore.delete(key);
     return { ok: false, status: 400, error: 'OTP expired. Request a new one.' };
   }
-  if (record.attempts >= maxAttempts) {
+  if (record.attempts >= Math.min(5,maxAttempts)) {
     otpStore.delete(key);
     return { ok: false, status: 429, error: 'Too many invalid attempts. Request a new OTP.' };
   }
@@ -171,10 +172,11 @@ export function verifyOtp(appId, phone, otp, maxAttempts = DEFAULT_MAX_ATTEMPTS)
       ok: false,
       status: 400,
       error: 'Invalid OTP.',
-      attemptsLeft: Math.max(0, maxAttempts - record.attempts),
+      attemptsLeft: Math.max(0, Math.min(5,maxAttempts) - record.attempts),
     };
   }
 
   otpStore.delete(key);
   return { ok: true };
 }
+

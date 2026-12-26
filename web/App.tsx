@@ -53,9 +53,9 @@ const NAV_ITEMS: Array<{
   },
   {
     id: 'auth',
-    label: 'Numbers',
-    shortLabel: 'Numbers',
-    subtitle: 'Connect 1 or more WhatsApp sender numbers',
+    label: 'Provider',
+    shortLabel: 'Provider',
+    subtitle: 'Official provider and verification security',
     icon: Smartphone,
   },
   {
@@ -84,7 +84,7 @@ const NAV_ITEMS: Array<{
 const DEFAULT_SETTINGS: GatewaySettings = {
   ipAllowlistEnabled: false,
   ipAllowlist: [],
-  spintaxEnabled: true,
+  spintaxEnabled: false,
   recipientCooldownSeconds: 60,
   minDelayMs: 2500,
   maxDelayMs: 7500,
@@ -93,13 +93,13 @@ const DEFAULT_SETTINGS: GatewaySettings = {
 };
 
 const EMPTY_POOL: SenderPoolSnapshot = {
-  provider: 'baileys',
+  provider: 'meta',
   ready: false,
   activeCount: 0,
   cooldownCount: 0,
   bannedCount: 0,
   totalCount: 0,
-  rotationMode: 'lru-round-robin',
+  rotationMode: 'official-meta-only',
   senders: [],
 };
 
@@ -133,14 +133,14 @@ export default function App() {
   const [baseUrl, setBaseUrl] = useState(window.location.origin);
   const [defaultTemplate, setDefaultTemplate] = useState(TEMPLATE_PRESETS.clean);
   const [whatsapp, setWhatsapp] = useState<WhatsAppStatus>({
-    provider: 'baileys',
+    provider: 'meta',
     status: 'disconnected',
     ready: false,
     activeCount: 0,
     totalCount: 0,
     cooldownCount: 0,
     bannedCount: 0,
-    rotationMode: 'lru-round-robin',
+    rotationMode: 'official-meta-only',
   });
   const [pool, setPool] = useState<SenderPoolSnapshot>(EMPTY_POOL);
   const [settings, setSettings] = useState<GatewaySettings>(DEFAULT_SETTINGS);
@@ -802,3 +802,4 @@ export default function App() {
     </div>
   );
 }
+

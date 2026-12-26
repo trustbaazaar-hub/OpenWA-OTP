@@ -55,9 +55,9 @@ export function OverviewView({
             <p className="m-0 text-[14px] font-semibold text-zinc-900">
               {ready
                 ? whatsapp.provider === 'meta'
-                  ? 'WhatsApp Cloud API connected'
+                  ? 'WhatsApp Cloud API configured'
                   : `${activeCount} WhatsApp ${activeCount === 1 ? 'number' : 'numbers'} ready`
-                : 'Connect a WhatsApp number to start'}
+                : 'Configure the official WhatsApp provider to start'}
             </p>
             <p className="mt-0.5 text-[13px] text-zinc-600">
               {ready
@@ -133,3 +133,4 @@ export function OverviewView({
     </div>
   );
 }
+

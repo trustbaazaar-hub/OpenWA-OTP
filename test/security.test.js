@@ -1,0 +1,10 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {generateOtp,saveOtp,verifyOtp,checkRecipientCooldown,startRecipientCooldown} from '../src/otp.js';
+import {requireAdminAuth,isProductionMissingPassword} from '../src/auth.js';
+import {sendWhatsAppMessage,getWhatsAppStatus,addAndPairSender} from '../src/whatsapp.js';
+test('OTP is six digits, isolated by app and phone, consumed once',()=>{const p='919000000001';const code=generateOtp(4);assert.match(code,/^\d{6}$/);saveOtp('a',p,code);assert.equal(verifyOtp('b',p,code).ok,false);assert.equal(verifyOtp('a','919000000002',code).ok,false);assert.equal(verifyOtp('a',p,code).ok,true);assert.equal(verifyOtp('a',p,code).ok,false);});
+test('five wrong attempts lock challenge',()=>{saveOtp('a','919000000003','123456');for(let i=0;i<5;i++)assert.equal(verifyOtp('a','919000000003','999999').ok,false);assert.equal(verifyOtp('a','919000000003','123456').ok,false);});
+test('recipient cooldown',()=>{startRecipientCooldown('919000000004',60);assert.ok(checkRecipientCooldown('919000000004').limited);});
+test('missing admin password fails closed',()=>{assert.ok(isProductionMissingPassword());let status;const res={status(n){status=n;return this},json(){return this}};requireAdminAuth({},res,()=>assert.fail('anonymous admin access'));assert.equal(status,503);});
+test('unconfigured official provider fails and unofficial pairing disabled',async()=>{assert.equal(getWhatsAppStatus().ready,false);await assert.rejects(sendWhatsAppMessage({to:'919000000005',otp:'123456'}),/not configured/);await assert.rejects(addAndPairSender(),/disabled/);});
