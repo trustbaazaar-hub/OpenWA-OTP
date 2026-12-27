@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Trustbaazaar Mobile Login (pilot)
  * Description: Verified mobile login and customer signup using the official WhatsApp Cloud API directly on WordPress. Existing accounts must link from authenticated settings.
- * Version: 0.3.0
+ * Version: 0.4.0
  * Requires PHP: 8.0
  * License: MIT
  */
@@ -94,18 +94,20 @@ function tbml_send_otp($phone,$otp){
 }
 function tbml_error($message='Unable to verify. Please try again or sign in with your password.',$status=400){wp_send_json_error($message,$status);}
 function tbml_login($u){if(!tbml_allowed($u))tbml_error('Please use your existing password login.',403);$checked=apply_filters('wp_authenticate_user',$u,'');if(is_wp_error($checked)||!($checked instanceof WP_User)||$checked->ID!==$u->ID||!apply_filters('tbml_allow_otp_login',true,$u))tbml_error('Please use your existing password login.',403);wp_set_current_user($u->ID);wp_set_auth_cookie($u->ID,false,true);do_action('wp_login',$u->user_login,$u);wp_send_json_success(array('redirect'=>wc_get_page_permalink('myaccount')));}
+function tbml_should_sign_in($purpose,$mapped){return $purpose==='login'||($purpose==='continue'&&(int)$mapped>0);}
 function tbml_request(){
  nocache_headers();if(!tbml_ready())tbml_error('Mobile login is not available yet.',503);
  $origin=$_SERVER['HTTP_ORIGIN']??'';$fetch=$_SERVER['HTTP_SEC_FETCH_SITE']??'';
  $expected=tbml_origin();
  if($expected===''||($_SERVER['REQUEST_METHOD']??'')!=='POST'||$origin!==$expected||($fetch!==''&&$fetch!=='same-origin'))tbml_error('Invalid request.',403);
- $rawop=wp_unslash($_POST['op']??'');$rawpurpose=wp_unslash($_POST['purpose']??'');if(!is_string($rawop)||!is_string($rawpurpose))tbml_error();$op=sanitize_key($rawop);$purpose=sanitize_key($rawpurpose);$phone=tbml_phone(wp_unslash($_POST['phone']??''));if(!$phone||!in_array($purpose,array('login','signup','link'),true))tbml_error('Enter a valid Indian mobile number.');
+ $rawop=wp_unslash($_POST['op']??'');$rawpurpose=wp_unslash($_POST['purpose']??'');if(!is_string($rawop)||!is_string($rawpurpose))tbml_error();$op=sanitize_key($rawop);$purpose=sanitize_key($rawpurpose);$phone=tbml_phone(wp_unslash($_POST['phone']??''));if(!$phone||!in_array($purpose,array('login','signup','continue','link'),true))tbml_error('Enter a valid Indian mobile number.');
  if(!tbml_recipient_allowed($phone))tbml_error('Mobile login is limited to the authorized pilot number.',403);
  $uid=get_current_user_id();if(($purpose==='link'&&(!$uid||!tbml_allowed(wp_get_current_user())||!check_ajax_referer('tbml_link','nonce',false)))||($purpose!=='link'&&$uid))tbml_error('Please use the correct account screen.',403);
  global $wpdb;$p=tbml_hash('phone:'.$phone);$ct=tbml_table('challenge');$mt=tbml_table('mobile');$ip=(string)($_SERVER['REMOTE_ADDR']??'unknown');$browser=$_COOKIE['tbml_browser']??'';
  if(!is_string($browser)||!preg_match('/^[a-f0-9]{64}$/D',$browser)){if($op!=='start')tbml_error('Request a new code.');$browser=bin2hex(random_bytes(32));if(!setcookie('tbml_browser',$browser,array('expires'=>time()+900,'path'=>'/','secure'=>true,'httponly'=>true,'samesite'=>'Lax')))tbml_error();}
  $bh=tbml_hash('browser:'.$browser);
  if($op==='start'){
+  if($purpose==='link'&&tbml_has_link($uid)!==false)tbml_error('Your mobile is already linked or account settings are unavailable. Contact support.',409);
   if(tbml_delivery_paused())tbml_error('Mobile verification is temporarily paused. Please use password login or contact support.',503);
   $cap=defined('TBML_DAILY_SEND_CAP')?max(1,min(10,(int)TBML_DAILY_SEND_CAP)):10;
   if(!tbml_rate('ip:'.$ip,12,900)||!tbml_rate('phone:'.$p,3,900)||!tbml_cooldown($p)||!tbml_rate('global',$cap,86400))tbml_error('Too many requests. Please wait before trying again.',429);
@@ -129,7 +131,7 @@ function tbml_request(){
  // The atomic conditional update consumes the challenge exactly once, including concurrent correct requests.
  if($wpdb->query($wpdb->prepare("UPDATE $ct SET consumed=1 WHERE challenge=%s AND browser_hash=%s AND phone_hash=%s AND purpose=%s AND user_id=%d AND otp_hash=%s AND consumed=0 AND expires>%d AND attempts<=5",$key,$bh,$p,$purpose,$uid,$candidate,time()))!==1)tbml_error('Code expired or already used.');
  $mapped=(int)$wpdb->get_var($wpdb->prepare("SELECT user_id FROM $mt WHERE phone_hash=%s",$p));
- if($purpose==='login'){if(!$mapped)tbml_error('No verified mobile login found. Sign up or use your existing password to link this number.');tbml_login(get_userdata($mapped));}
+ if(tbml_should_sign_in($purpose,$mapped)){if(!$mapped)tbml_error('No verified mobile login found. Sign up or use your existing password to link this number.');tbml_login(get_userdata($mapped));}
  if($purpose==='link'){
   if($mapped===$uid)wp_send_json_success(array('linked'=>true,'redirect'=>wc_get_page_permalink('myaccount')));
   if($mapped||$wpdb->get_var($wpdb->prepare("SELECT user_id FROM $mt WHERE user_id=%d",$uid)))tbml_error('This mobile or account is already linked. Contact support to change it.');
@@ -148,12 +150,40 @@ function tbml_request(){
  update_user_meta($new,'billing_phone','+'.$phone);tbml_login(get_userdata($new));
 }
 add_action('wp_ajax_nopriv_tbml_otp','tbml_request');add_action('wp_ajax_tbml_otp','tbml_request');
-function tbml_form(){if(!tbml_ready())return;$link=is_user_logged_in();if($link&&!tbml_allowed(wp_get_current_user()))return;
- $id='tbml-form';echo '<section id="'.$id.'" data-ajax="'.esc_url(admin_url('admin-ajax.php')).'" data-nonce="'.esc_attr($link?wp_create_nonce('tbml_link'):'').'" style="padding:18px;border:1px solid #ddd;border-radius:12px;margin:18px 0;max-width:520px"><h3>'.($link?'Link mobile number':'Mobile number login / signup').'</h3><label>Mobile number (+91)<input type="tel" inputmode="tel" autocomplete="tel-national" data-phone maxlength="20"></label>';
- if($link)echo '<input type="hidden" data-purpose value="link"><label>Current account password<input type="password" autocomplete="current-password" data-password></label>';else echo '<label>Continue as<select data-purpose><option value="login">Existing verified mobile account</option><option value="signup">New customer signup</option></select></label><p>Already have an account? Sign in with your password first to link your mobile.</p>';
- echo '<button type="button" class="button" data-start>Send WhatsApp OTP</button><div data-verify-box hidden><label>Six-digit code<input inputmode="numeric" autocomplete="one-time-code" data-otp maxlength="6"></label><button type="button" class="button" data-verify>Verify &amp; continue</button></div><p role="status" aria-live="polite" data-status></p></section><script src="'.esc_url(plugins_url('mobile.js',__FILE__)).'" defer></script>';
+// Returns true for an authenticated account mapping, false if none, null on DB failure.
+function tbml_has_link($uid){
+ if(!$uid||$uid!==get_current_user_id())return null;
+ global $wpdb;$table=tbml_table('mobile');
+ $found=$wpdb->get_var($wpdb->prepare("SELECT user_id FROM $table WHERE user_id=%d LIMIT 1",$uid));
+ if($wpdb->last_error)return null;
+ return (int)$found===(int)$uid;
+}
+function tbml_assets(){
+ wp_enqueue_style('tbml-mobile',plugins_url('mobile.css',__FILE__),array(),'0.4.0');
+ wp_enqueue_script('tbml-mobile',plugins_url('mobile.js',__FILE__),array(),'0.4.0',true);
+}
+function tbml_form(){
+ if(!tbml_ready())return;
+ $link=is_user_logged_in();
+ if($link&&!tbml_allowed(wp_get_current_user()))return;
+ tbml_assets();
+ if($link){
+  $linked=tbml_has_link(get_current_user_id());
+  if($linked===true){echo '<section class="tbml-card tbml-linked"><span class="tbml-check" aria-hidden="true">✓</span><div><strong>Mobile verified</strong><p>Your account is linked. Use WhatsApp to sign in next time.</p></div></section>';return;}
+  if($linked===null)return;
+ }
+ echo '<section id="tbml-form" class="tbml-card" data-ajax="'.esc_url(admin_url('admin-ajax.php')).'" data-nonce="'.esc_attr($link?wp_create_nonce('tbml_link'):'').'">';
+ echo '<div class="tbml-head"><span class="tbml-brand">Trustbaazaar</span><h2>'.($link?'Link your mobile number':'Welcome to Trustbaazaar').'</h2><p>'.($link?'Verify your number to make future sign-ins easier.':'Log in or create your account with a WhatsApp verification code.').'</p></div>';
+ echo '<div data-entry><label class="tbml-label" for="tbml-phone">Mobile number</label><div class="tbml-phone"><span aria-hidden="true">+91</span><input id="tbml-phone" type="tel" inputmode="tel" autocomplete="tel-national" data-phone maxlength="20" placeholder="Enter mobile number"></div>';
+ echo '<input type="hidden" data-purpose value="'.($link?'link':'continue').'">';
+ if($link)echo '<label class="tbml-label" for="tbml-password">Current account password</label><input id="tbml-password" type="password" autocomplete="current-password" data-password>';
+ else echo '<p class="tbml-hint">By continuing, we will sign you in or create a customer account if you are new. Already have a password account? Sign in below and link your mobile.</p>';
+ echo '<button type="button" class="tbml-primary" data-start>Continue with WhatsApp</button></div>';
+ echo '<div data-verify-box hidden><div class="tbml-verify-top"><strong>Check your WhatsApp</strong><button type="button" class="tbml-text-btn" data-edit>Change number</button></div><p class="tbml-hint" data-destination></p><label class="tbml-label" for="tbml-code">6-digit verification code</label><input id="tbml-code" type="text" inputmode="numeric" autocomplete="one-time-code" data-otp maxlength="6" placeholder="000000" pattern="[0-9]{6}"><button type="button" class="tbml-primary" data-verify>Verify &amp; continue</button><div class="tbml-resend"><span data-countdown></span><button type="button" class="tbml-text-btn" data-resend disabled>Resend code</button></div></div>';
+ echo '<p role="status" aria-live="polite" class="tbml-status" data-status></p><div class="tbml-foot">Secure verification · Never share your OTP</div></section>';
 }
 add_action('woocommerce_before_customer_login_form','tbml_form',10);add_action('woocommerce_account_dashboard','tbml_form',30);
+add_action('wp_enqueue_scripts',function(){if(function_exists('is_account_page')&&is_account_page()&&tbml_ready())tbml_assets();});
 
 // Account hub uses only the authenticated WordPress user, never a supplied phone, email or order ID.
 function tbml_recent_orders(){
