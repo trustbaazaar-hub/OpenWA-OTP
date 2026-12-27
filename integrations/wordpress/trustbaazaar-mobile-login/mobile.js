@@ -1,11 +1,48 @@
 (() => {
  const form=document.getElementById('tbml-form');if(!form)return;
- const q=s=>form.querySelector(s),phone=q('[data-phone]'),purpose=q('[data-purpose]'),status=q('[data-status]'),start=q('[data-start]'),verify=q('[data-verify]'),box=q('[data-verify-box]');let challenge='',savedPhone='',savedPurpose='',busy=false;
- async function go(op){if(busy)return;busy=true;start.disabled=verify.disabled=true;try{
-  if(op==='verify'&&(!challenge||phone.value!==savedPhone||purpose.value!==savedPurpose))throw new Error('Request a new code for this number.');
-  const data=new URLSearchParams({action:'tbml_otp',nonce:form.dataset.nonce,op,purpose:purpose.value,phone:phone.value,challenge,otp:q('[data-otp]').value,password:purpose.value==='link'?(q('[data-password]')?.value||''):''});
-  const res=await fetch(form.dataset.ajax,{method:'POST',credentials:'same-origin',cache:'no-store',body:data});const json=await res.json();if(!res.ok||!json.success)throw new Error(typeof json.data==='string'?json.data:'Please try again.');
-  if(op==='start'){challenge=json.data.challenge;savedPhone=phone.value;savedPurpose=purpose.value;box.hidden=false;status.textContent='Enter your WhatsApp code. It expires in five minutes.';q('[data-otp]').focus();}else{status.textContent='Verified.';if(q('[data-password]'))q('[data-password]').value='';if(json.data.redirect){const target=new URL(json.data.redirect,location.origin);if(target.origin===location.origin)location.assign(target.href);}}
- }catch(e){status.textContent=e.message||'Unable to continue.';}finally{busy=false;start.disabled=verify.disabled=false;}}
- start.addEventListener('click',()=>go('start'));verify.addEventListener('click',()=>go('verify'));
+ const q=s=>form.querySelector(s),phone=q('[data-phone]'),purpose=q('[data-purpose]'),status=q('[data-status]'),start=q('[data-start]'),verify=q('[data-verify]'),box=q('[data-verify-box]'),entry=q('[data-entry]'),otp=q('[data-otp]'),resend=q('[data-resend]'),edit=q('[data-edit]'),countdown=q('[data-countdown]'),password=q('[data-password]');
+ let challenge='',savedPhone='',savedPurpose='',busy=false,retryAt=0,expiresAt=0;
+ const msg=(value,error=false)=>{status.textContent=value;status.dataset.error=String(error);};
+ const digits=v=>v.replace(/\D/g,'');
+ const normalize=v=>{const n=digits(v);return n.length===12&&n.startsWith('91')?n.slice(2):n;};
+ function sync(){
+  const now=Date.now(), left=Math.max(0,Math.ceil((retryAt-now)/1000)), expiry=Math.max(0,Math.ceil((expiresAt-now)/1000));
+  start.disabled=busy||left>0;verify.disabled=busy||!challenge||expiry===0||!/^\d{6}$/.test(otp.value);
+  resend.disabled=busy||left>0;edit.disabled=busy;
+  start.textContent=busy?'Please wait…':left>0?'Try again in '+left+'s':'Continue with WhatsApp';
+  countdown.textContent=left>0?'Resend in '+left+'s':expiry>0?'Code valid for '+Math.floor(expiry/60)+':'+String(expiry%60).padStart(2,'0'):'Code expired — request a new one.';
+ }
+ async function go(op){
+  if(busy)return;
+  if(op==='start'){
+   if(Date.now()<retryAt)return;
+   phone.value=normalize(phone.value);
+   if(!/^[6-9]\d{9}$/.test(phone.value)){msg('Enter a valid 10-digit Indian mobile number.',true);phone.focus();return;}
+   if(password&&!password.value){msg('Enter your current account password.',true);password.focus();return;}
+  }else if(!challenge||Date.now()>=expiresAt||phone.value!==savedPhone||purpose.value!==savedPurpose||!/^\d{6}$/.test(otp.value)){msg('Enter a valid, unexpired six-digit code.',true);return;}
+  busy=true;msg(op==='start'?'Requesting your WhatsApp code…':'Verifying your code…');sync();
+  if(op==='start'){retryAt=Date.now()+60000;challenge='';}
+  try{
+   const data=new URLSearchParams({action:'tbml_otp',nonce:form.dataset.nonce,op,purpose:purpose.value,phone:phone.value,challenge,otp:op==='verify'?otp.value:'',password:password?.value||''});
+   const endpoint=new URL(form.dataset.ajax,location.origin);
+   if(endpoint.origin!==location.origin)throw new Error('Login is unavailable. Please use password login.');
+   const res=await fetch(endpoint.href,{method:'POST',credentials:'same-origin',cache:'no-store',body:data});
+   const json=await res.json();if(!res.ok||!json.success)throw new Error(typeof json.data==='string'?json.data:'Please try again later.');
+   if(op==='start'){
+    if(typeof json.data.challenge!=='string'||!/^[a-f0-9]{64}$/.test(json.data.challenge))throw new Error('Unable to start verification.');
+    challenge=json.data.challenge;savedPhone=phone.value;savedPurpose=purpose.value;expiresAt=Date.now()+Math.min(300,Math.max(1,Number(json.data.expiresIn)||300))*1000;
+    otp.value='';entry.hidden=true;box.hidden=false;q('[data-destination]').textContent='Enter the code sent to +91 '+savedPhone.slice(0,2)+'••••••'+savedPhone.slice(-2)+'.';
+    msg('Code requested. Check WhatsApp.');otp.focus();
+   }else{
+    challenge='';otp.value='';if(password)password.value='';msg('Verified. Opening your account…');
+    if(json.data.redirect){const target=new URL(json.data.redirect,location.origin);if(target.origin===location.origin){location.assign(target.href);return;}}
+    throw new Error('Verified, but the account page could not be opened.');
+   }
+  }catch(e){msg(e.message||'Unable to continue.',true);}finally{busy=false;sync();}
+ }
+ start.addEventListener('click',()=>go('start'));verify.addEventListener('click',()=>go('verify'));resend.addEventListener('click',()=>go('start'));
+ edit.addEventListener('click',()=>{challenge='';otp.value='';expiresAt=0;box.hidden=true;entry.hidden=false;msg('');phone.focus();sync();});
+ otp.addEventListener('input',()=>{otp.value=digits(otp.value).slice(0,6);sync();});
+ for(const [el,op] of [[phone,'start'],[password,'start'],[otp,'verify']])if(el)el.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();go(op);}});
+ sync();setInterval(sync,1000);
 })();
