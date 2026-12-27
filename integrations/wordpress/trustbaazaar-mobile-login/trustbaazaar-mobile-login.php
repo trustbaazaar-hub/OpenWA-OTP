@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Trustbaazaar Mobile Login (pilot)
  * Description: Verified mobile login and customer signup using the official WhatsApp Cloud API directly on WordPress. Existing accounts must link from authenticated settings.
- * Version: 0.4.1
+ * Version: 0.4.2
  * Requires PHP: 8.0
  * License: MIT
  */
@@ -65,14 +65,32 @@ function tbml_recipient_allowed($phone){
 function tbml_ready(){return defined('TBML_ENABLED')&&TBML_ENABLED===true&&tbml_origin()!==''&&is_ssl()&&!is_multisite()&&tbml_configured()&&function_exists('wc_get_page_permalink')&&(tbml_pilot_phone()!==''||(tbml_origin()==='https://trustbaazaar.in'&&defined('TBML_ALLOW_LIVE')&&TBML_ALLOW_LIVE===true));}
 function tbml_phone($s){if(!is_string($s)||!preg_match('/^[+0-9 ()-]{10,20}$/D',$s))return ''; $p=preg_replace('/\D/','',$s);if(strlen($p)===10)$p='91'.$p;return preg_match('/^91[6-9][0-9]{9}$/D',$p)?$p:'';}
 function tbml_hash($s){return hash_hmac('sha256',$s,TBML_PHONE_PEPPER);}
-function tbml_rate($key,$max,$secs){global $wpdb;$t=tbml_table('rate');$b=tbml_hash('rate:'.$key.':'.floor(time()/$secs));$sql=$wpdb->query($wpdb->prepare("INSERT INTO $t (bucket,hits,expires) VALUES (%s,1,%d) ON DUPLICATE KEY UPDATE hits=hits+1",$b,time()+2*$secs));if($sql===false)return false;$n=$wpdb->get_var($wpdb->prepare("SELECT hits FROM $t WHERE bucket=%s",$b));return $n!==null&&(int)$n<=$max;}
+// Atomic reservation: a denied request must not inflate a saturated counter.
+function tbml_rate($key,$max,$secs){
+ global $wpdb;$t=tbml_table('rate');$now=time();$b=tbml_hash('rate:'.$key.':'.floor($now/$secs));
+ $insert=$wpdb->query($wpdb->prepare("INSERT IGNORE INTO $t (bucket,hits,expires) VALUES (%s,1,%d)",$b,$now+2*$secs));
+ if($insert===1)return true;if($insert===false)return false;
+ return $wpdb->query($wpdb->prepare("UPDATE $t SET hits=hits+1 WHERE bucket=%s AND hits<%d",$b,$max))===1;
+}
+function tbml_window_remaining($secs,$now=null){$now=$now??time();return max(1,$secs-($now%$secs));}
+function tbml_rate_error($message,$seconds){
+ $seconds=max(1,min(86400,(int)$seconds));
+ if(!headers_sent())header('Retry-After: '.$seconds);
+ wp_send_json_error(array('message'=>$message,'retryAfter'=>$seconds),429);
+}
 function tbml_allowed($u){return $u instanceof WP_User&&count($u->roles)>0&&!array_diff($u->roles,array('customer','subscriber','marketplace_vendor','marketplace_reseller','whols_default_role'))&&!user_can($u,'manage_options')&&!user_can($u,'edit_users')&&!user_can($u,'manage_woocommerce')&&!user_can($u,'edit_others_posts');}
+function tbml_cooldown_seconds(){return 30;}
 function tbml_cooldown($phone_hash){
  global $wpdb;$t=tbml_table('rate');$b=tbml_hash('cooldown:'.$phone_hash);$now=time();
  // One atomic winner across PHP workers. Do not release the lease if delivery fails.
- $n=$wpdb->query($wpdb->prepare("INSERT IGNORE INTO $t (bucket,hits,expires) VALUES (%s,1,%d)",$b,$now+60));
+ $n=$wpdb->query($wpdb->prepare("INSERT IGNORE INTO $t (bucket,hits,expires) VALUES (%s,1,%d)",$b,$now+tbml_cooldown_seconds()));
  if($n===1)return true;if($n===false)return false;
- return $wpdb->query($wpdb->prepare("UPDATE $t SET expires=%d,hits=1 WHERE bucket=%s AND expires<=%d",$now+60,$b,$now))===1;
+ return $wpdb->query($wpdb->prepare("UPDATE $t SET expires=%d,hits=1 WHERE bucket=%s AND expires<=%d",$now+tbml_cooldown_seconds(),$b,$now))===1;
+}
+function tbml_cooldown_remaining($phone_hash){
+ global $wpdb;$t=tbml_table('rate');$b=tbml_hash('cooldown:'.$phone_hash);
+ $expires=$wpdb->get_var($wpdb->prepare("SELECT expires FROM $t WHERE bucket=%s",$b));
+ return max(1,min(60,$expires?(int)$expires-time():tbml_cooldown_seconds()));
 }
 function tbml_otp_hash($key,$code){return tbml_hash('otp:'.$key.':'.$code);}
 function tbml_delivery_paused(){return get_option('tbml_delivery_paused','no')!=='no';}
@@ -110,7 +128,11 @@ function tbml_request(){
   if($purpose==='link'&&tbml_has_link($uid)!==false)tbml_error('Your mobile is already linked or account settings are unavailable. Contact support.',409);
   if(tbml_delivery_paused())tbml_error('Mobile verification is temporarily paused. Please use password login or contact support.',503);
   $cap=defined('TBML_DAILY_SEND_CAP')?max(1,min(10,(int)TBML_DAILY_SEND_CAP)):10;
-  if(!tbml_rate('ip:'.$ip,12,900)||!tbml_rate('phone:'.$p,3,900)||!tbml_cooldown($p)||!tbml_rate('global',$cap,86400))tbml_error('Too many requests. Please wait before trying again.',429);
+  if(!tbml_rate('ip:'.$ip,12,900))tbml_rate_error('Too many requests from this connection. Please try again later.',tbml_window_remaining(900));
+  if(!tbml_cooldown($p))tbml_rate_error('Please wait before requesting another WhatsApp code.',tbml_cooldown_remaining($p));
+  if(!tbml_rate('phone:'.$p,3,600))tbml_rate_error('Three recent code requests for this number. Please wait before trying again.',tbml_window_remaining(600));
+  if(!tbml_rate('phone-day:'.$p,6,86400))tbml_rate_error('Daily verification request limit reached for this number. Please use password login or contact support.',tbml_window_remaining(86400));
+  if(!tbml_rate('global',$cap,86400))tbml_rate_error('Daily OTP service limit reached. Please use password login or contact support.',tbml_window_remaining(86400));
   if($purpose==='link'){$password=wp_unslash($_POST['password']??'');$u=wp_get_current_user();if(!is_string($password)||strlen($password)>1024||!wp_check_password($password,$u->user_pass,$uid))tbml_error('Your existing account password was not accepted.',403);}
   $id=bin2hex(random_bytes(32));$key=tbml_hash('challenge:'.$id);$otp=(string)random_int(100000,999999);
   // Invalidate older challenges and write a pending salted hash before network I/O; never store raw OTP.
@@ -119,7 +141,7 @@ function tbml_request(){
   if($ok!==1)tbml_error();
   if(!tbml_send_otp($phone,$otp)){$wpdb->query($wpdb->prepare("UPDATE $ct SET consumed=1 WHERE challenge=%s AND consumed=2",$key));tbml_error('Code could not be sent. Wait and try again.',502);}
   if($wpdb->query($wpdb->prepare("UPDATE $ct SET consumed=0 WHERE challenge=%s AND consumed=2 AND expires>%d",$key,time()))!==1)tbml_error('Request a new code.');
-  wp_send_json_success(array('challenge'=>$id,'expiresIn'=>300));
+  wp_send_json_success(array('challenge'=>$id,'expiresIn'=>300,'resendAfter'=>tbml_cooldown_seconds()));
  }
  if($op!=='verify')tbml_error();$id=wp_unslash($_POST['challenge']??'');$code=wp_unslash($_POST['otp']??'');if(!is_string($id)||!preg_match('/^[a-f0-9]{64}$/D',$id)||!is_string($code)||!preg_match('/^\d{6}$/D',$code))tbml_error('Enter the six-digit code.');
  if(!tbml_rate('verify-ip:'.$ip,50,900)||!tbml_rate('verify-phone:'.$p,15,900))tbml_error('Too many requests. Please wait.',429);
@@ -159,8 +181,8 @@ function tbml_has_link($uid){
  return (int)$found===(int)$uid;
 }
 function tbml_assets(){
- wp_enqueue_style('tbml-mobile',plugins_url('mobile.css',__FILE__),array(),'0.4.1');
- wp_enqueue_script('tbml-mobile',plugins_url('mobile.js',__FILE__),array(),'0.4.1',true);
+ wp_enqueue_style('tbml-mobile',plugins_url('mobile.css',__FILE__),array(),'0.4.2');
+ wp_enqueue_script('tbml-mobile',plugins_url('mobile.js',__FILE__),array(),'0.4.2',true);
 }
 function tbml_form(){
  if(!tbml_ready())return;
