@@ -1,8 +1,8 @@
 <?php
 /**
- * Plugin Name: Trustbaazaar Mobile Login (pilot)
+ * Plugin Name: Trustbaazaar Mobile Login
  * Description: Verified mobile login and customer signup using the official WhatsApp Cloud API directly on WordPress. Existing accounts must link from authenticated settings.
- * Version: 0.4.2
+ * Version: 0.5.0
  * Requires PHP: 8.0
  * License: MIT
  */
@@ -57,12 +57,25 @@ function tbml_configured(){
  &&defined('TBML_PHONE_PEPPER')&&is_string(TBML_PHONE_PEPPER)&&strlen(TBML_PHONE_PEPPER)>=32;
 }
 function tbml_pilot_phone(){return defined('TBML_TEST_PHONE')?tbml_phone(TBML_TEST_PHONE):'';}
+function tbml_public_mode(){return tbml_origin()==='https://trustbaazaar.in'&&defined('TBML_ALLOW_LIVE')&&TBML_ALLOW_LIVE===true;}
 function tbml_recipient_allowed($phone){
- // Staging never permits general public sending. A production rollout needs an explicit second switch.
- return (tbml_pilot_phone()!==''&&hash_equals(tbml_pilot_phone(),$phone))||
- (tbml_origin()==='https://trustbaazaar.in'&&defined('TBML_ALLOW_LIVE')&&TBML_ALLOW_LIVE===true);
+ // Even with the public switch set, staging is restricted to the authorized test recipient.
+ return (tbml_pilot_phone()!==''&&hash_equals(tbml_pilot_phone(),$phone))||tbml_public_mode();
 }
-function tbml_ready(){return defined('TBML_ENABLED')&&TBML_ENABLED===true&&tbml_origin()!==''&&is_ssl()&&!is_multisite()&&tbml_configured()&&function_exists('wc_get_page_permalink')&&(tbml_pilot_phone()!==''||(tbml_origin()==='https://trustbaazaar.in'&&defined('TBML_ALLOW_LIVE')&&TBML_ALLOW_LIVE===true));}
+function tbml_ready(){return defined('TBML_ENABLED')&&TBML_ENABLED===true&&tbml_origin()!==''&&is_ssl()&&!is_multisite()&&tbml_configured()&&function_exists('wc_get_page_permalink')&&(tbml_pilot_phone()!==''||tbml_public_mode());}
+// Separate short-window production throughput limits from the small aggregate pilot daily cap.
+function tbml_start_policy(){
+ if(tbml_public_mode())return array(
+  'browser'=>array(6,600),
+  'phone'=>array(3,600),
+  'phone-hour'=>array(6,3600),
+  'phone-day'=>array(12,86400),
+  'public-minute'=>array(20,60),
+  'public-hour'=>array(200,3600)
+ );
+ return array('phone'=>array(3,600),'phone-day'=>array(6,86400),
+  'global'=>array(defined('TBML_DAILY_SEND_CAP')?max(1,min(10,(int)TBML_DAILY_SEND_CAP)):10,86400));
+}
 function tbml_phone($s){if(!is_string($s)||!preg_match('/^[+0-9 ()-]{10,20}$/D',$s))return ''; $p=preg_replace('/\D/','',$s);if(strlen($p)===10)$p='91'.$p;return preg_match('/^91[6-9][0-9]{9}$/D',$p)?$p:'';}
 function tbml_hash($s){return hash_hmac('sha256',$s,TBML_PHONE_PEPPER);}
 // Atomic reservation: a denied request must not inflate a saturated counter.
@@ -127,13 +140,24 @@ function tbml_request(){
  if($op==='start'){
   if($purpose==='link'&&tbml_has_link($uid)!==false)tbml_error('Your mobile is already linked or account settings are unavailable. Contact support.',409);
   if(tbml_delivery_paused())tbml_error('Mobile verification is temporarily paused. Please use password login or contact support.',503);
-  $cap=defined('TBML_DAILY_SEND_CAP')?max(1,min(10,(int)TBML_DAILY_SEND_CAP)):10;
   if(!tbml_rate('ip:'.$ip,12,900))tbml_rate_error('Too many requests from this connection. Please try again later.',tbml_window_remaining(900));
-  if(!tbml_cooldown($p))tbml_rate_error('Please wait before requesting another WhatsApp code.',tbml_cooldown_remaining($p));
-  if(!tbml_rate('phone:'.$p,3,600))tbml_rate_error('Three recent code requests for this number. Please wait before trying again.',tbml_window_remaining(600));
-  if(!tbml_rate('phone-day:'.$p,6,86400))tbml_rate_error('Daily verification request limit reached for this number. Please use password login or contact support.',tbml_window_remaining(86400));
-  if(!tbml_rate('global',$cap,86400))tbml_rate_error('Daily OTP service limit reached. Please use password login or contact support.',tbml_window_remaining(86400));
   if($purpose==='link'){$password=wp_unslash($_POST['password']??'');$u=wp_get_current_user();if(!is_string($password)||strlen($password)>1024||!wp_check_password($password,$u->user_pass,$uid))tbml_error('Your existing account password was not accepted.',403);}
+  if(!tbml_cooldown($p))tbml_rate_error('Please wait before requesting another WhatsApp code.',tbml_cooldown_remaining($p));
+  foreach(tbml_start_policy() as $kind=>$limits){
+   $key=$kind;
+   if($kind==='browser')$key.=':'.$bh;
+   elseif(strpos($kind,'phone')===0)$key.=':'.$p;
+   $messages=array(
+    'browser'=>'Too many verification requests in this browser. Please wait before trying again.',
+    'phone'=>'Three recent code requests for this number. Please wait before trying again.',
+    'phone-hour'=>'Too many recent code requests for this number. Please use password login or wait.',
+    'phone-day'=>'Daily verification request limit reached for this number. Please use password login or contact support.',
+    'public-minute'=>'Mobile verification is busy. Please try again shortly.',
+    'public-hour'=>'Mobile verification is temporarily busy. Please use password login or try again later.',
+    'global'=>'Daily pilot OTP service limit reached. Please use password login or contact support.'
+   );
+   if(!tbml_rate($key,$limits[0],$limits[1]))tbml_rate_error($messages[$kind],tbml_window_remaining($limits[1]));
+  }
   $id=bin2hex(random_bytes(32));$key=tbml_hash('challenge:'.$id);$otp=(string)random_int(100000,999999);
   // Invalidate older challenges and write a pending salted hash before network I/O; never store raw OTP.
   if($wpdb->query($wpdb->prepare("UPDATE $ct SET consumed=1 WHERE phone_hash=%s AND consumed<>1",$p))===false)tbml_error();
@@ -181,8 +205,8 @@ function tbml_has_link($uid){
  return (int)$found===(int)$uid;
 }
 function tbml_assets(){
- wp_enqueue_style('tbml-mobile',plugins_url('mobile.css',__FILE__),array(),'0.4.2');
- wp_enqueue_script('tbml-mobile',plugins_url('mobile.js',__FILE__),array(),'0.4.2',true);
+ wp_enqueue_style('tbml-mobile',plugins_url('mobile.css',__FILE__),array(),'0.5.0');
+ wp_enqueue_script('tbml-mobile',plugins_url('mobile.js',__FILE__),array(),'0.5.0',true);
 }
 function tbml_form(){
  if(!tbml_ready())return;
