@@ -2,6 +2,7 @@
 // Standalone mocked PHP contract test. Never contacts Meta or a WordPress database.
 define('ABSPATH', __DIR__.'/');
 define('TBML_ENABLED',true);
+define('TBML_DAILY_SEND_CAP',3);
 define('TBML_ALLOW_LIVE',true); // Staging must still refuse non-pilot numbers.
 define('TBML_TEST_PHONE','9000000009');
 define('TBML_META_TOKEN',str_repeat('TEST_NOT_A_REAL_TOKEN_',2));
@@ -110,4 +111,15 @@ class TbmlRateDb{
 }
 $GLOBALS['wpdb']=new TbmlRateDb();
 check(tbml_rate('test',2,600)&&tbml_rate('test',2,600)&&!tbml_rate('test',2,600)&&$GLOBALS['wpdb']->hits===2,'rate limit rejects without incrementing saturated counter');
+$GLOBALS['home']='https://staging.trustbaazaar.in';
+$pilot=tbml_start_policy();
+check(!tbml_public_mode()&&$pilot['global']===array(3,86400),'staging retains authorized pilot daily cap');
+$GLOBALS['home']='https://trustbaazaar.in';
+$public=tbml_start_policy();
+check(tbml_public_mode()&&tbml_recipient_allowed('919000000008'),'explicit production switch allows verified format public recipients');
+check(!isset($public['global']),'public production has no site-wide daily send cap');
+check($public['public-minute']===array(20,60)&&$public['public-hour']===array(200,3600),'production aggregate burst protection remains');
+check($public['browser']===array(6,600)&&$public['phone']===array(3,600)&&$public['phone-hour']===array(6,3600)&&$public['phone-day']===array(12,86400),'browser and recipient abuse limits remain');
+$GLOBALS['home']='https://trustbaazaar.in.evil.invalid';
+check(!tbml_public_mode()&&!tbml_recipient_allowed('919000000008'),'public sending cannot be enabled on lookalike domain');
 echo "ALL MOCK TESTS PASSED\n";
