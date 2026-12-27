@@ -5,7 +5,7 @@ import vm from 'node:vm';
 const source=fs.readFileSync(new URL('../integrations/wordpress/trustbaazaar-mobile-login/mobile.js',import.meta.url),'utf8');
 function setup(){
  const el=(value='')=>({value,hidden:false,disabled:false,dataset:{},textContent:'',handlers:{},addEventListener(k,f){this.handlers[k]=f;},focus(){this.focused=true;}});
- const fields={};for(const n of ['phone','purpose','status','start','verify','verify-box','entry','otp','resend','edit','countdown','destination'])fields[n]=el();
+ const fields={};for(const n of ['phone','purpose','status','start','verify','verify-box','entry','otp','resend','edit','countdown','destination','back-code'])fields[n]=el();
  fields.purpose.value='continue';fields['verify-box'].hidden=true;
  const requests=[],redirects=[];let now=0;
  const form={querySelector:s=>fields[s.slice(6,-1)]||null,dataset:{ajax:'https://staging.trustbaazaar.in/wp-admin/admin-ajax.php',nonce:''}};
@@ -18,9 +18,14 @@ test('invalid mobile does not send; one unified request and explicit OTP verific
  await t.press('resend');assert.equal(t.requests.length,1);
  t.fields.otp.value='123456';t.fields.otp.handlers.input();assert.equal(t.fields.verify.disabled,false);await t.press('verify');assert.equal(t.requests.length,2);assert.equal(t.requests[1].challenge,'a'.repeat(64));assert.equal(t.redirects.length,1);
 });
-test('editing discards local challenge and enforces resend wait',async()=>{
- const t=setup();t.fields.phone.value='9000000009';await t.press('start');await t.press('edit');assert.equal(t.fields.entry.hidden,false);assert.equal(t.fields['verify-box'].hidden,true);await t.press('start');assert.equal(t.requests.length,1);
- t.advance(60001);await t.press('start');assert.equal(t.requests.length,2);
+test('accidental number edit resumes existing challenge without sending another OTP',async()=>{
+ const t=setup();t.fields.phone.value='9000000009';await t.press('start');await t.press('edit');assert.equal(t.fields.entry.hidden,false);assert.equal(t.fields['verify-box'].hidden,true);assert.equal(t.fields['back-code'].hidden,false);
+ t.fields.phone.value='9000000008';await t.press('back-code');assert.equal(t.fields.phone.value,'9000000009');assert.equal(t.fields['verify-box'].hidden,false);assert.equal(t.requests.length,1);
+ t.fields.otp.value='123456';t.fields.otp.handlers.input();await t.press('verify');assert.equal(t.requests.length,2);assert.equal(t.requests[1].phone,'9000000009');
+});
+test('same number continues without resend; explicit resend respects cooldown',async()=>{
+ const t=setup();t.fields.phone.value='9000000009';await t.press('start');await t.press('edit');await t.press('start');assert.equal(t.requests.length,1);assert.equal(t.fields['verify-box'].hidden,false);await t.press('resend');assert.equal(t.requests.length,1);
+ t.advance(60001);await t.press('resend');assert.equal(t.requests.length,2);
 });
 test('expired challenge never submits verification',async()=>{
  const t=setup();t.fields.phone.value='9000000009';await t.press('start');t.advance(301000);t.fields.otp.value='123456';await t.press('verify');assert.equal(t.requests.length,1);
