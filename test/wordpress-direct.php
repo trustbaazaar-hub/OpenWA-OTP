@@ -97,4 +97,17 @@ check(tbml_recent_orders()===array(),'guest receives no account orders');
 check(tbml_should_sign_in('continue',42),'unified flow signs in mapped accounts');
 check(!tbml_should_sign_in('continue',0),'unified flow allows only unclaimed numbers through signup guards');
 check(tbml_should_sign_in('login',0)&&!tbml_should_sign_in('signup',42),'legacy purpose semantics retained');
+check(tbml_cooldown_seconds()===30,'30-second resend cooldown');
+check(tbml_window_remaining(600,590)===10&&tbml_window_remaining(600,600)===600,'rate window retry duration');
+class TbmlRateDb{
+ public $prefix='wp_'; public $hits=0;
+ public function prepare($sql,...$args){return array($sql,$args);}
+ public function query($q){
+  if(str_contains($q[0],'INSERT IGNORE')){if($this->hits===0){$this->hits=1;return 1;}return 0;}
+  if(str_contains($q[0],'AND hits<%d')){if($this->hits<$q[1][1]){$this->hits++;return 1;}return 0;}
+  return false;
+ }
+}
+$GLOBALS['wpdb']=new TbmlRateDb();
+check(tbml_rate('test',2,600)&&tbml_rate('test',2,600)&&!tbml_rate('test',2,600)&&$GLOBALS['wpdb']->hits===2,'rate limit rejects without incrementing saturated counter');
 echo "ALL MOCK TESTS PASSED\n";
