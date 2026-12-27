@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Trustbaazaar Mobile Login (pilot)
  * Description: Verified mobile login and customer signup using the official WhatsApp Cloud API directly on WordPress. Existing accounts must link from authenticated settings.
- * Version: 0.4.0
+ * Version: 0.4.1
  * Requires PHP: 8.0
  * License: MIT
  */
@@ -159,8 +159,8 @@ function tbml_has_link($uid){
  return (int)$found===(int)$uid;
 }
 function tbml_assets(){
- wp_enqueue_style('tbml-mobile',plugins_url('mobile.css',__FILE__),array(),'0.4.0');
- wp_enqueue_script('tbml-mobile',plugins_url('mobile.js',__FILE__),array(),'0.4.0',true);
+ wp_enqueue_style('tbml-mobile',plugins_url('mobile.css',__FILE__),array(),'0.4.1');
+ wp_enqueue_script('tbml-mobile',plugins_url('mobile.js',__FILE__),array(),'0.4.1',true);
 }
 function tbml_form(){
  if(!tbml_ready())return;
@@ -169,7 +169,7 @@ function tbml_form(){
  tbml_assets();
  if($link){
   $linked=tbml_has_link(get_current_user_id());
-  if($linked===true){echo '<section class="tbml-card tbml-linked"><span class="tbml-check" aria-hidden="true">✓</span><div><strong>Mobile verified</strong><p>Your account is linked. Use WhatsApp to sign in next time.</p></div></section>';return;}
+  if($linked===true){echo '<section class="tbml-card tbml-linked"><span class="tbml-check" aria-hidden="true">✓</span><div><strong>Mobile verified</strong><p>Your account is linked. Use WhatsApp to sign in next time.</p></div><a class="tbml-logout" href="'.esc_url(wp_logout_url(wc_get_page_permalink('myaccount'))).'">Log out</a></section>';return;}
   if($linked===null)return;
  }
  echo '<section id="tbml-form" class="tbml-card" data-ajax="'.esc_url(admin_url('admin-ajax.php')).'" data-nonce="'.esc_attr($link?wp_create_nonce('tbml_link'):'').'">';
@@ -178,7 +178,7 @@ function tbml_form(){
  echo '<input type="hidden" data-purpose value="'.($link?'link':'continue').'">';
  if($link)echo '<label class="tbml-label" for="tbml-password">Current account password</label><input id="tbml-password" type="password" autocomplete="current-password" data-password>';
  else echo '<p class="tbml-hint">By continuing, we will sign you in or create a customer account if you are new. Already have a password account? Sign in below and link your mobile.</p>';
- echo '<button type="button" class="tbml-primary" data-start>Continue with WhatsApp</button></div>';
+ echo '<button type="button" class="tbml-primary" data-start>Continue with WhatsApp</button><button type="button" class="tbml-text-btn" data-back-code hidden>Back to current verification</button></div>';
  echo '<div data-verify-box hidden><div class="tbml-verify-top"><strong>Check your WhatsApp</strong><button type="button" class="tbml-text-btn" data-edit>Change number</button></div><p class="tbml-hint" data-destination></p><label class="tbml-label" for="tbml-code">6-digit verification code</label><input id="tbml-code" type="text" inputmode="numeric" autocomplete="one-time-code" data-otp maxlength="6" placeholder="000000" pattern="[0-9]{6}"><button type="button" class="tbml-primary" data-verify>Verify &amp; continue</button><div class="tbml-resend"><span data-countdown></span><button type="button" class="tbml-text-btn" data-resend disabled>Resend code</button></div></div>';
  echo '<p role="status" aria-live="polite" class="tbml-status" data-status></p><div class="tbml-foot">Secure verification · Never share your OTP</div></section>';
 }
