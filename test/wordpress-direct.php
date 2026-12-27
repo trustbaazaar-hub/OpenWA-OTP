@@ -22,6 +22,11 @@ class WC_Order {
  public function get_customer_id(){return $this->owner;}
  public function get_type(){return $this->type;}
 }
+class TbmlMockWpdb {
+ public $prefix='wp_'; public $last_error=''; public $found=42;
+ public function prepare($sql,$uid){check(str_contains($sql,'WHERE user_id=%d')&&$uid===42,'link lookup scoped to account');return $sql;}
+ public function get_var($sql){return $this->found;}
+}
 function get_current_user_id(){return $GLOBALS['uid'];}
 function wp_get_current_user(){return new WP_User();}
 function user_can($u,$cap){return false;}
@@ -80,6 +85,16 @@ check(strlen($h)===64&&!str_contains($h,'123456')&&!hash_equals($h,tbml_otp_hash
 check(tbml_delivery_paused(),'unexpected provider response pauses delivery');
 $owned=tbml_recent_orders();
 check(count($owned)===1&&$owned[0]->get_customer_id()===42,'other-account, guest and refund rows rejected');
+$GLOBALS['wpdb']=new TbmlMockWpdb();
+check(tbml_has_link(42)===true,'linked account hides re-link form');
+check(tbml_has_link(87)===null,'other account cannot be queried');
+$GLOBALS['wpdb']->found=null;
+check(tbml_has_link(42)===false,'unlinked user gets link option');
+$GLOBALS['wpdb']->last_error='mock database error';
+check(tbml_has_link(42)===null,'link query error fails closed');
 $GLOBALS['uid']=0;
 check(tbml_recent_orders()===array(),'guest receives no account orders');
+check(tbml_should_sign_in('continue',42),'unified flow signs in mapped accounts');
+check(!tbml_should_sign_in('continue',0),'unified flow allows only unclaimed numbers through signup guards');
+check(tbml_should_sign_in('login',0)&&!tbml_should_sign_in('signup',42),'legacy purpose semantics retained');
 echo "ALL MOCK TESTS PASSED\n";
